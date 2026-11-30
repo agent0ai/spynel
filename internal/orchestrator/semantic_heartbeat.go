@@ -12,11 +12,12 @@ import (
 	"time"
 
 	"github.com/agent0ai/spynel/internal/config"
+	"github.com/agent0ai/spynel/internal/harness"
 	"github.com/agent0ai/spynel/internal/instructions"
 )
 
 const (
-	semanticHeartbeatSession = "orchestrator:semantic-heartbeat"
+	semanticHeartbeatSession = harness.SemanticHeartbeatSession
 	maxHeartbeatPromptBytes  = 128 << 10
 )
 

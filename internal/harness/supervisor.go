@@ -46,7 +46,12 @@ type Supervisor struct {
 	processOwner      processOwnership
 	closing           Harness
 	recovering        bool
+	reviving          bool
+	revivalAttempt    time.Time
 }
+
+// revivalInterval rate-limits background provider revival attempts.
+const revivalInterval = 30 * time.Second
 
 type pendingSend struct {
 	prompt          string
@@ -195,13 +200,13 @@ func (s *Supervisor) Start(ctx context.Context) error {
 func (s *Supervisor) recoverOwnership(ctx context.Context) {
 	defer func() {
 		s.operationMu.Lock()
+		s.mu.Lock()
 		s.recovering = false
-		s.mu.RLock()
 		if !s.closed && s.ctx != nil && s.ctx.Err() == nil && (errors.Is(s.startErr, errProcessOwnershipBusy) || errors.Is(s.startErr, errProviderShutdownPending)) {
 			s.recovering = true
 			go s.recoverOwnership(s.ctx)
 		}
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		s.operationMu.Unlock()
 	}()
 	ticker := time.NewTicker(time.Second)
@@ -276,6 +281,10 @@ func (s *Supervisor) confirmProviderClose(target Harness) error {
 func (s *Supervisor) Reconfigure(cfg HarnessConfig) error {
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
+	return s.reconfigureLocked(cfg)
+}
+
+func (s *Supervisor) reconfigureLocked(cfg HarnessConfig) error {
 	s.mu.RLock()
 	if s.closed {
 		s.mu.RUnlock()
@@ -320,16 +329,77 @@ func (s *Supervisor) Reconfigure(cfg HarnessConfig) error {
 		s.current = target
 		s.config = cfg
 	}
+	if err != nil && errors.Is(err, errProviderShutdownPending) && !s.recovering {
+		s.recovering = true
+		go s.recoverOwnership(ctx)
+	}
 	s.mu.Unlock()
 	if err != nil {
-		if errors.Is(err, errProviderShutdownPending) && !s.recovering {
-			s.recovering = true
-			go s.recoverOwnership(ctx)
-		}
 		return err
 	}
 	s.signalReady()
 	return nil
+}
+
+// reviveUnavailable restarts the saved selection when the current adapter has
+// failed (for example, its provider process exited) or a previous start left
+// no adapter, and no turn is active. A failed adapter cannot deliver work, so
+// replacing it discards nothing; the existing idle Reconfigure path confirms
+// the old provider's close before starting a successor.
+func (s *Supervisor) reviveUnavailable() error {
+	if !s.needsRevival() {
+		return nil
+	}
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	if !s.needsRevival() {
+		return nil
+	}
+	s.mu.RLock()
+	cfg := s.config
+	s.mu.RUnlock()
+	return s.reconfigureLocked(cfg)
+}
+
+// reviveInBackground starts at most one rate-limited revival so inspection
+// can recover an idle failed provider without blocking or sending work.
+func (s *Supervisor) reviveInBackground() {
+	if !s.needsRevival() {
+		return
+	}
+	s.mu.Lock()
+	if s.reviving || time.Since(s.revivalAttempt) < revivalInterval {
+		s.mu.Unlock()
+		return
+	}
+	s.reviving, s.revivalAttempt = true, time.Now()
+	s.mu.Unlock()
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.reviving = false
+			s.mu.Unlock()
+		}()
+		_ = s.reviveUnavailable()
+	}()
+}
+
+func (s *Supervisor) needsRevival() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	// Ownership recovery already retries busy or unconfirmed-shutdown starts.
+	if s.closed || s.ctx == nil || s.recovering || len(s.active) > 0 {
+		return false
+	}
+	if s.current == nil {
+		return s.startErr != nil
+	}
+	availability, ok := s.current.(Availability)
+	if !ok {
+		return false
+	}
+	available, _ := availability.Available()
+	return !available
 }
 
 // ConfigureUnavailable records a user's selection when Spynel has no running
@@ -455,6 +525,10 @@ func (s *Supervisor) send(ctx context.Context, key, prompt, message string, emit
 }
 
 func (s *Supervisor) sendReserved(ctx context.Context, key, prompt, message string, emit core.Emit, followupOnly bool, reserveTurn func() bool) (string, bool, error) {
+	if !followupOnly {
+		// A failure leaves the explicit unavailable state checked below.
+		_ = s.reviveUnavailable()
+	}
 	operation := s.controlOperation(key)
 	if err := operation.LockContext(ctx); err != nil {
 		return "", false, &SendNotAdmittedError{Err: err}
@@ -464,6 +538,13 @@ func (s *Supervisor) sendReserved(ctx context.Context, key, prompt, message stri
 	// the narrow window after target selection but before active bookkeeping.
 	s.mu.Lock()
 	target, err := s.targetLocked()
+	if err == nil {
+		if availability, ok := target.(Availability); ok {
+			if available, detail := availability.Available(); !available {
+				err = fmt.Errorf("harness unavailable: %s", detail)
+			}
+		}
+	}
 	if err != nil {
 		s.mu.Unlock()
 		operation.Unlock()

@@ -506,22 +506,13 @@ func TestCodexOversizedMessageStopsProviderAndReportsUnavailable(t *testing.T) {
 	default:
 		t.Fatal("unreadable provider was left running")
 	}
-	_, _, err = supervisor.Send(ctx, "chat", "do not replay", nil)
-	if err == nil || !strings.Contains(err.Error(), "16 MiB") {
-		t.Fatalf("failed transport accepted a new turn: %v", err)
-	}
 	for _, record := range readFixtureRecords(t, logPath) {
 		if record.Method == "thread/start" || record.Method == "turn/start" {
 			t.Fatal("failed connection dispatched work")
 		}
 	}
+	// The next new request replaces the failed idle provider before delivery.
 	t.Setenv(fixtureModeEnv, "codex-lifecycle")
-	if err := supervisor.Reconfigure(supervisor.HarnessConfig()); err != nil {
-		t.Fatal(err)
-	}
-	if ready, detail := supervisor.Available(); !ready {
-		t.Fatalf("replacement connection unavailable: %s", detail)
-	}
 	done := make(chan core.Event, 1)
 	if _, _, err := supervisor.Send(ctx, "chat", "new request", func(event core.Event) {
 		if event.Done {
@@ -766,64 +757,69 @@ func TestCodexPassesCapturedEffortAndServiceTier(t *testing.T) {
 	}
 }
 
-func TestCodexMissingRolloutRecoveryIsChatOnly(t *testing.T) {
-	for _, key := range []string{"chat:telegram:42", "task:working:42"} {
-		t.Run(key, func(t *testing.T) {
-			command, root, logPath := portableHarnessFixture(t, "codex-resume-no-rollout")
-			sessions := filepath.Join(root, "sessions.json")
-			original, _ := json.Marshal(map[string]string{key: "existing-thread"})
-			if err := os.WriteFile(sessions, original, 0600); err != nil {
-				t.Fatal(err)
-			}
-			codex, err := NewCodex(CodexConfig{Command: command, Cwd: root, SessionsFile: sessions})
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			if err := codex.Start(ctx); err != nil {
-				t.Fatal(err)
-			}
-			defer codex.Close()
-			recovered := false
-			thread, _, err := codex.Send(ctx, key, "saved Spynel history and current request", func(event core.Event) {
-				if strings.Contains(event.Text, "saved Spynel chat context") {
-					recovered = true
-				}
-			})
-			if strings.HasPrefix(key, "chat:") {
-				if err != nil || thread != "thr_test" || !recovered {
-					t.Fatalf("recovery = %q, %v, %t", thread, err, recovered)
-				}
-				persisted, err := NewCodex(CodexConfig{SessionsFile: sessions})
-				if err != nil || persisted.ThreadID(key) != thread {
-					t.Fatalf("replacement not persisted: %v", err)
-				}
-				if _, err := codex.ensureThread(ctx, key, "", nil); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				if err == nil || recovered || codex.ThreadID(key) != "existing-thread" {
-					t.Fatal("workflow resume failure replaced its context", err)
-				}
-			}
-			starts, resumes := 0, 0
-			for _, record := range readFixtureRecords(t, logPath) {
-				if record.Method == "thread/start" {
-					starts++
-				}
-				if record.Method == "thread/resume" {
-					resumes++
-				}
-			}
-			want := 0
-			if strings.HasPrefix(key, "chat:") {
-				want = 1
-			}
-			if starts != want || resumes != 1 {
-				t.Fatalf("starts=%d resumes=%d", starts, resumes)
-			}
-		})
+func TestCodexUnusableRolloutRecoveryIsChatAndHeartbeatOnly(t *testing.T) {
+	for _, mode := range []string{"codex-resume-no-rollout", "codex-resume-provider-mismatch"} {
+		for _, key := range []string{"chat:telegram:42", SemanticHeartbeatSession, "task:working:42"} {
+			t.Run(mode+"/"+key, func(t *testing.T) { testCodexUnusableRolloutRecovery(t, mode, key) })
+		}
+	}
+}
+
+func testCodexUnusableRolloutRecovery(t *testing.T, mode, key string) {
+	replaceable := strings.HasPrefix(key, "chat:") || key == SemanticHeartbeatSession
+	command, root, logPath := portableHarnessFixture(t, mode)
+	sessions := filepath.Join(root, "sessions.json")
+	original, _ := json.Marshal(map[string]string{key: "existing-thread"})
+	if err := os.WriteFile(sessions, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	codex, err := NewCodex(CodexConfig{Command: command, Cwd: root, SessionsFile: sessions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := codex.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer codex.Close()
+	recovered := false
+	thread, _, err := codex.Send(ctx, key, "saved Spynel history and current request", func(event core.Event) {
+		if strings.Contains(event.Text, "saved Spynel chat context") {
+			recovered = true
+		}
+	})
+	if replaceable {
+		if err != nil || thread != "thr_test" || recovered != strings.HasPrefix(key, "chat:") {
+			t.Fatalf("recovery = %q, %v, %t", thread, err, recovered)
+		}
+		persisted, err := NewCodex(CodexConfig{SessionsFile: sessions})
+		if err != nil || persisted.ThreadID(key) != thread {
+			t.Fatalf("replacement not persisted: %v", err)
+		}
+		if _, err := codex.ensureThread(ctx, key, "", nil); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err == nil || recovered || codex.ThreadID(key) != "existing-thread" {
+			t.Fatal("workflow resume failure replaced its context", err)
+		}
+	}
+	starts, resumes := 0, 0
+	for _, record := range readFixtureRecords(t, logPath) {
+		if record.Method == "thread/start" {
+			starts++
+		}
+		if record.Method == "thread/resume" {
+			resumes++
+		}
+	}
+	want := 0
+	if replaceable {
+		want = 1
+	}
+	if starts != want || resumes != 1 {
+		t.Fatalf("starts=%d resumes=%d", starts, resumes)
 	}
 }
 
@@ -846,5 +842,71 @@ func TestCodexMissingRolloutKeepsMappingWhenReplacementCannotPersist(t *testing.
 	}
 	if codex.ThreadID("chat:telegram:42") != "existing-thread" {
 		t.Fatal("failed replacement changed saved session")
+	}
+}
+
+func TestSupervisorRevivesExitedCodexBeforeNewRequest(t *testing.T) {
+	command, root, logPath := portableHarnessFixture(t, "codex-lifecycle")
+	supervisor := NewSupervisor(NewBuiltinRegistry(), HarnessConfig{Name: "codex", Command: command, Cwd: root})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := supervisor.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer supervisor.Close()
+	killProvider := func() {
+		t.Helper()
+		codex := supervisor.current.(*Codex)
+		if err := codex.cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		<-codex.processDone
+		if ready, _ := supervisor.Available(); ready {
+			t.Fatal("exited provider still reported available")
+		}
+	}
+	killProvider()
+	done := make(chan core.Event, 1)
+	if _, _, err := supervisor.Send(ctx, "chat", "after exit", func(event core.Event) {
+		if event.Done {
+			done <- event
+		}
+	}); err != nil {
+		t.Fatalf("exited provider was not revived: %v", err)
+	}
+	select {
+	case event := <-done:
+		if event.Kind != core.EventFinal {
+			t.Fatalf("revived provider result = %#v", event)
+		}
+	case <-ctx.Done():
+		t.Fatal("revived provider did not complete")
+	}
+
+	// A provider that cannot restart proves non-delivery instead of leaving
+	// the request uncertain.
+	killProvider()
+	t.Setenv(fixtureModeEnv, "codex-init-missing-method")
+	_, _, err := supervisor.Send(ctx, "chat", "while unavailable", nil)
+	var notAdmitted *SendNotAdmittedError
+	if !errors.As(err, &notAdmitted) {
+		t.Fatalf("unavailable provider error = %T %v, want SendNotAdmittedError", err, err)
+	}
+	for _, record := range readFixtureRecords(t, logPath) {
+		if record.Method == "turn/start" && strings.Contains(string(record.Params), "while unavailable") {
+			t.Fatal("unavailable provider received the request")
+		}
+	}
+	// Inspection-driven background revival recovers without a new request.
+	t.Setenv(fixtureModeEnv, "codex-lifecycle")
+	supervisor.reviveInBackground()
+	for ready, _ := supervisor.Available(); !ready; ready, _ = supervisor.Available() {
+		if ctx.Err() != nil {
+			t.Fatal("background revival did not restore the provider")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, _, err := supervisor.Send(ctx, "chat", "after repair", nil); err != nil {
+		t.Fatalf("revived provider refused a request: %v", err)
 	}
 }

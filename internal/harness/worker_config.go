@@ -54,13 +54,28 @@ func (h *workerHost) configure(request WorkerRequest) WorkerReply {
 		}
 		return err
 	}
-	available, _ := h.supervisor.Available()
-	if digest == h.info.ConfigDigest && available {
-		if err := publish(); err != nil {
+	if digest == h.info.ConfigDigest {
+		// An unchanged selection never requires structural replacement. Retry a
+		// failed provider only when idle; retained delivery stays untouched and
+		// any remaining unavailability is reported through inspection.
+		_ = h.supervisor.reviveUnavailable()
+		var err error
+		if available, _ := h.supervisor.Available(); !available && unavailable != nil {
+			err = h.supervisor.CommitUnavailable(next, unavailable, publish)
+			// A remaining failed adapter or unconfirmed close refuses before
+			// committing; the unchanged selection still publishes.
+			if errors.Is(err, unavailable) || errors.Is(err, errProviderShutdownPending) {
+				err = publish()
+			}
+		} else {
+			err = publish()
+		}
+		if err != nil {
 			return WorkerReply{Error: err.Error()}
 		}
 		return WorkerReply{ConfigDigest: digest}
 	}
+	available, _ := h.supervisor.Available()
 	if request.ExpectedConfig != h.info.ConfigDigest {
 		return WorkerReply{Error: "worker configuration changed; inspect before applying settings"}
 	}

@@ -144,13 +144,21 @@ func TestWorkerConfigurationReplacementRetainsDeliveryAndFailureState(t *testing
 	if available, _ := host.supervisor.Available(); available {
 		t.Fatal("failed replacement claimed availability")
 	}
-	// An explicit retry of the saved choice must restart it, not return a no-op success.
+	// An explicit retry of the saved choice must restart it, not return a no-op
+	// success. Retained delivery from the failed provider must not block it:
+	// an unchanged selection is never a structural replacement.
+	retained := &workerExecution{WorkerExecution: WorkerExecution{Sequence: 2, Error: "unconfirmed"}}
+	host.executions[2] = retained
 	if reply := host.apply(WorkerRequest{Action: "configure", Config: &previous, ExpectedConfig: ConfigDigest(previous)}); reply.Error != "" {
 		t.Fatalf("saved selection could not recover: %+v", reply)
 	}
 	if available, _ := host.supervisor.Available(); !available {
 		t.Fatal("retry left provider unavailable")
 	}
+	if host.executions[2] != retained {
+		t.Fatal("provider recovery changed retained delivery")
+	}
+	delete(host.executions, 2)
 	if reply := host.apply(request); reply.Error != "" || reply.ConfigDigest != ConfigDigest(next) {
 		t.Fatalf("idle replacement: %+v", reply)
 	}
@@ -360,5 +368,62 @@ func TestWorkerUnavailableSettingsPreservesPendingProviderShutdown(t *testing.T)
 	reply := host.apply(WorkerRequest{Action: "configure", Config: &next, ExpectedConfig: ConfigDigest(previous), Settings: &WorkerSettings{}})
 	if !strings.Contains(reply.Error, errProviderShutdownPending.Error()) || committed || host.supervisor.HarnessConfig().Name != previous.Name || host.info.ConfigDigest != ConfigDigest(previous) {
 		t.Fatal("unavailable intent bypassed unconfirmed provider shutdown", reply.Error)
+	}
+}
+
+func TestWorkerUnchangedConfigurationSucceedsWhileProviderStaysUnavailable(t *testing.T) {
+	host, _ := newWorkerConfigurationHost(t)
+	saved := host.supervisor.HarnessConfig()
+	host.supervisor.registry.Register("configured", func(HarnessConfig) (Harness, error) {
+		return &supervisorHarness{name: "configured", startErr: errors.New("synthetic start failure"), active: map[string]bool{}, emits: map[string]core.Emit{}}, nil
+	})
+	if err := host.supervisor.Reconfigure(saved); err == nil {
+		t.Fatal("synthetic provider failure started")
+	}
+	retained := &workerExecution{WorkerExecution: WorkerExecution{Sequence: 1, Error: "unconfirmed"}}
+	host.executions[1] = retained
+	reply := host.apply(WorkerRequest{Action: "configure", Config: &saved, ExpectedConfig: ConfigDigest(saved)})
+	if reply.Error != "" || reply.ConfigDigest != ConfigDigest(saved) {
+		t.Fatalf("unchanged configuration failed controller binding: %+v", reply)
+	}
+	inspected := host.apply(WorkerRequest{Action: "inspect"})
+	if inspected.Availability == nil || inspected.Availability.Available || !strings.Contains(inspected.Availability.Detail, "synthetic start failure") {
+		t.Fatalf("inspection hid provider unavailability: %+v", inspected.Availability)
+	}
+	if host.executions[1] != retained {
+		t.Fatal("unchanged configuration changed retained delivery")
+	}
+}
+
+type failedAvailabilityHarness struct{ *supervisorHarness }
+
+func (failedAvailabilityHarness) Available() (bool, string) {
+	return false, "synthetic exited provider"
+}
+func (failedAvailabilityHarness) ReadyEvents() <-chan struct{} { return nil }
+
+func TestWorkerUnchangedUnavailableSettingsPublishWithFailedAdapter(t *testing.T) {
+	host, _ := newWorkerConfigurationHost(t)
+	saved := host.supervisor.HarnessConfig()
+	if err := host.supervisor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	registry.Register(saved.Name, func(HarnessConfig) (Harness, error) {
+		return failedAvailabilityHarness{&supervisorHarness{name: saved.Name, active: map[string]bool{}, emits: map[string]core.Emit{}}}, nil
+	})
+	host.supervisor = NewSupervisor(registry, saved)
+	if err := host.supervisor.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.supervisor.Close() })
+	commits := 0
+	host.settings = func(string, HarnessConfig, HarnessConfig, WorkerSettings) (WorkerSettingsPlan, error) {
+		return WorkerSettingsPlan{Unavailable: errors.New("synthetic missing command"), Commit: func() error { commits++; return nil }, Restore: func() error { return nil }}, nil
+	}
+	host.executions[1] = &workerExecution{WorkerExecution: WorkerExecution{Sequence: 1, Error: "unconfirmed"}}
+	reply := host.apply(WorkerRequest{Action: "configure", Config: &saved, ExpectedConfig: ConfigDigest(saved), Settings: &WorkerSettings{}})
+	if reply.Error != "" || reply.ConfigDigest != ConfigDigest(saved) || commits != 1 {
+		t.Fatalf("unchanged unavailable settings failed binding: %+v commits=%d", reply, commits)
 	}
 }

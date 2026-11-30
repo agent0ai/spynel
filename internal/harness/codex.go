@@ -35,6 +35,8 @@ type CodexConfig struct {
 	processOwner   *processOwnership
 }
 
+const codexInitializeTimeout = 15 * time.Second
+
 type Codex struct {
 	config      CodexConfig
 	ctx         context.Context
@@ -284,7 +286,11 @@ func (c *Codex) Start(parent context.Context) error {
 		"clientInfo":   map[string]any{"name": "spynel", "title": "Spynel", "version": c.config.Version},
 		"capabilities": map[string]any{"experimentalApi": false},
 	}
-	result, err := c.call(parent, "initialize", params)
+	// Bound the handshake: callers such as provider revival hold supervisor
+	// and worker fences while a provider starts.
+	initializeCtx, cancelInitialize := context.WithTimeout(parent, codexInitializeTimeout)
+	result, err := c.call(initializeCtx, "initialize", params)
+	cancelInitialize()
 	if err != nil {
 		_ = c.Close()
 		return fmt.Errorf("Codex executable %q failed app-server initialization: %w", c.config.Command, err)
@@ -507,10 +513,12 @@ func (c *Codex) ensureThread(ctx context.Context, key, model string, emit core.E
 			if errors.As(err, &callErr) && callErr.Code == -32601 {
 				return "", fmt.Errorf("cannot safely resume persisted Codex thread %q: required method thread/resume is unavailable: %w", threadID, err)
 			}
-			// Only an explicit absent rollout permits rebuilding a chat from
-			// Spynel history; workflow sessions and uncertain errors stay fenced.
-			missingRollout = strings.HasPrefix(key, "chat:") && errors.As(err, &callErr) &&
-				callErr.Code == -32600 && callErr.Message == "no rollout found for thread id "+threadID
+			// Only an explicit absent or provider-bound rollout permits a new
+			// thread, and only for chats rebuilt from Spynel history or the
+			// semantic heartbeat, which re-inspects durable state on every run.
+			// Workflow sessions and uncertain errors stay fenced.
+			missingRollout = (strings.HasPrefix(key, "chat:") || key == SemanticHeartbeatSession) &&
+				errors.As(err, &callErr) && unusableRollout(callErr, threadID)
 			if !missingRollout {
 				return "", fmt.Errorf("cannot safely resume persisted Codex thread: %w", err)
 			}
@@ -565,10 +573,21 @@ func (c *Codex) ensureThread(ctx context.Context, key, model string, emit core.E
 		}
 	}
 	c.mu.Unlock()
-	if err == nil && missingRollout && emit != nil {
-		emit(core.Event{Kind: core.EventStatus, Text: "Codex rollout is unavailable; continuing in a new thread with saved Spynel chat context."})
+	if err == nil && missingRollout && emit != nil && key != SemanticHeartbeatSession {
+		emit(core.Event{Kind: core.EventStatus, Text: "Saved Codex thread cannot resume under the current Codex configuration; continuing in a new thread with saved Spynel chat context."})
 	}
 	return response.Thread.ID, err
+}
+
+// unusableRollout recognizes Codex's explicit refusals for a thread that can
+// never resume under the current configuration: its rollout is absent, or it
+// was recorded under a different model provider than the one now configured.
+func unusableRollout(err *rpcCallError, threadID string) bool {
+	if err.Code != -32600 {
+		return false
+	}
+	return err.Message == "no rollout found for thread id "+threadID ||
+		strings.HasPrefix(err.Message, "This chat uses ") && strings.Contains(err.Message, ", but your current provider is ")
 }
 
 func (c *Codex) sandboxPolicy() map[string]any {

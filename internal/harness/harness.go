@@ -126,6 +126,11 @@ type ModelDispatcher interface {
 	SetModel(string)
 }
 
+// SemanticHeartbeatSession is the orchestrator's stable heartbeat session key.
+// Each run re-inspects durable state, so an adapter may replace a thread that
+// can never resume instead of failing every heartbeat.
+const SemanticHeartbeatSession = "orchestrator:semantic-heartbeat"
+
 // Availability reports live adapter health through the runtime supervisor,
 // which remains usable for configuration when its provider is unavailable.
 type Availability interface {

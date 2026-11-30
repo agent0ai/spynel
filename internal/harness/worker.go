@@ -541,6 +541,10 @@ func (h *workerHost) apply(request WorkerRequest) WorkerReply {
 	}
 	switch request.Action {
 	case "inspect":
+		// Controllers poll inspection while waiting for availability.
+		if !h.updatePaused() {
+			h.supervisor.reviveInBackground()
+		}
 		cfg := h.supervisor.HarnessConfig()
 		available, detail := h.supervisor.Available()
 		h.mu.Lock()
