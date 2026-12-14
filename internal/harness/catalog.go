@@ -31,6 +31,16 @@ type Definition struct {
 
 var catalog = []Definition{
 	{
+		Name: "a0lite", DisplayName: "Agent Zero Lite", Command: "a0lite", SupportsEffort: true,
+		Description: "Agent Zero Lite via native commands", InstallURL: "https://github.com/agent0ai/a0lite",
+		CheckArgs: []string{"--session=", "pipe", "--check"}, CheckOutput: "a0lite pipe 1",
+		factory: func(cfg HarnessConfig) (Harness, error) { return NewA0Lite(cfg) },
+	},
+	acpDefinitionWithCheck(
+		"agent-zero", "Agent Zero Connector", "a0", []string{"acp"}, []string{"acp", "--check"}, "A0 ACP check OK",
+		"Agent Zero Connector via ACP", "https://github.com/agent0ai/a0-connector",
+	),
+	{
 		Name: "codex", DisplayName: "Codex", Command: "codex", SupportsEffort: true,
 		Description: "OpenAI Codex CLI", InstallURL: "https://developers.openai.com/codex/cli/",
 		factory: newCodexFromHarnessConfig,
@@ -40,10 +50,6 @@ var catalog = []Definition{
 		Description: "Anthropic Claude Code CLI", InstallURL: "https://docs.anthropic.com/en/docs/claude-code/overview",
 		factory: func(cfg HarnessConfig) (Harness, error) { return NewClaude(cfg) },
 	},
-	acpDefinitionWithCheck(
-		"agent-zero", "Agent Zero CLI", "a0", []string{"acp"}, []string{"acp", "--check"}, "A0 ACP check OK",
-		"Agent Zero CLI via ACP", "https://github.com/agent0ai/a0-connector",
-	),
 	{
 		Name: "pi", DisplayName: "Pi", Command: "pi", SupportsEffort: true,
 		Description: "Pi coding agent via native RPC", InstallURL: "https://github.com/earendil-works/pi",
@@ -108,6 +114,8 @@ func StaticCapabilities(name string) (reasoning, service string) {
 		return "per-model catalog", "per-model service tiers"
 	case "claude-code":
 		return "low, medium, high, xhigh, max", "unsupported"
+	case "a0lite":
+		return "manual via /reasoning", "unsupported"
 	case "pi":
 		return "per-model catalog", "unsupported"
 	case "agent-zero", "opencode", "qwen-code", "kimi", "goose", "cursor", "gemini-cli", "github-copilot", "factory-droid", "acp":
@@ -128,8 +136,7 @@ func NewBuiltinRegistry() *Registry {
 	return registry
 }
 
-// Catalog returns the deterministic built-in harness list. Codex is
-// intentionally first and wins automatic selection when several CLIs exist.
+// Catalog returns built-in harnesses in automatic selection order.
 func Catalog() []Definition {
 	result := append([]Definition(nil), catalog...)
 	for index := range result {
@@ -282,6 +289,9 @@ func checkDefinitionCapability(definition Definition, command string, probe capa
 	}
 	output, err := probe(command, append([]string(nil), definition.CheckArgs...))
 	if err != nil || !strings.Contains(output, definition.CheckOutput) {
+		if definition.Name == "a0lite" {
+			return errors.New("A0 Lite requires the pipe plugin; update a0lite and enable a0lite/pipe")
+		}
 		return &CapabilityError{DisplayName: definition.DisplayName}
 	}
 	return nil

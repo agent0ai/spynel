@@ -9,7 +9,7 @@ import (
 
 // WorkerProtocol binds harness adoption and installation update compatibility.
 // Bump whenever a successor cannot safely consume or control a prior worker.
-const WorkerProtocol = 20
+const WorkerProtocol = 21
 
 const SpynelASCII = `    ████     ████     ███████ ██████  ██    ██ ███    ██ ███████ ██
   ██    ██ ██    ██   ██      ██   ██  ██  ██  ████   ██ ██      ██

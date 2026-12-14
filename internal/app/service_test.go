@@ -2902,7 +2902,7 @@ func TestHarnessAndModelCommandsUseSharedSettings(t *testing.T) {
 	if response.Kind != core.EventScreen || response.Screen == nil || response.Screen.ID != "harness" || len(response.Screen.Controls) != len(harness.Catalog()) || !response.Screen.SaveDisabled || response.Screen.InitialControl != "select:claude-code" || response.Screen.Controls[0].Kind != "action" {
 		t.Fatalf("/harness response = %#v", response)
 	}
-	if len(response.Screen.Controls) < 3 || response.Screen.Controls[0].Key != "select:codex" || response.Screen.Controls[1].Key != "select:claude-code" || response.Screen.Controls[2].Key != "select:agent-zero" {
+	if len(response.Screen.Controls) < 3 || response.Screen.Controls[0].Key != "select:a0lite" || response.Screen.Controls[1].Key != "select:agent-zero" || response.Screen.Controls[2].Key != "select:codex" {
 		t.Fatalf("leading /harness controls = %#v", response.Screen.Controls)
 	}
 	if next, err := service.ScreenAction(context.Background(), "harness", "select:codex", nil); err != nil || next == nil || next.ID != "welcome" || next.ActionMessage != "Saved `harness.name` = `codex` and connected the coding harness." || service.Settings.Snapshot().Harness.Name != "codex" {

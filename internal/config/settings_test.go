@@ -158,7 +158,7 @@ func TestWhatsAppAllowedNumbersAreDescribedAsRequired(t *testing.T) {
 func TestMainSettingsExposeOnlySimpleHarnessChoicesAndPutAdvancedLast(t *testing.T) {
 	cfg := Default()
 	harnessName, ok := SettingByKey(cfg, "harness.name")
-	if !ok || len(harnessName.Choices) < 3 || strings.Join(harnessName.Choices[:3], ",") != "codex,claude-code,agent-zero" {
+	if !ok || len(harnessName.Choices) < 3 || strings.Join(harnessName.Choices[:3], ",") != "a0lite,agent-zero,codex" {
 		t.Fatalf("leading harness setting choices = %#v, %t", harnessName.Choices, ok)
 	}
 	var essential []string

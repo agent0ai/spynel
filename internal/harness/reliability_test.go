@@ -434,7 +434,7 @@ func TestCodexReleasesIdleThreadAndResumesSameSession(t *testing.T) {
 
 func TestClaudeStartupDiagnosticIsBoundedAndRedacted(t *testing.T) {
 	message := "\x1b[31mstartup\x1b[0m\r\x00\nAuthorization: Bearer synthetic-bearer\napi_key=synthetic-key; session ID: private-session\n" + strings.Repeat("x", 6000) + "\nlast cause: sk-private"
-	got := claudeStartupDiagnostic(message)
+	got := providerDiagnostic(message)
 	if len([]rune(got)) > 4096 || !strings.HasPrefix(got, "startup\n") || !strings.Contains(got, "diagnostic middle omitted") || !strings.Contains(got, "last cause:") {
 		t.Fatal("diagnostic bounds or useful edges lost")
 	}
@@ -451,7 +451,7 @@ func TestClaudeStartupDiagnosticIsBoundedAndRedacted(t *testing.T) {
 		`request: Bearer private-value`,
 		`https://private-value:second-word@example.com/`,
 	} {
-		got := claudeStartupDiagnostic(input)
+		got := providerDiagnostic(input)
 		if strings.Contains(got, "private-value") || strings.Contains(got, "second-word") {
 			t.Fatal("credential diagnostic was not redacted")
 		}

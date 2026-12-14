@@ -10,7 +10,7 @@
 - Keep the logs topic explicit about native stderr/process boundaries, parent-observed exits, private retention and the host-evidence limits of missing stops, SIGKILL and OOM attribution.
 - Never read workspace state, environment values, histories, credentials, or arbitrary files; content is compiled from `content.go` and prompt guidance from `prompt.go`.
 - Synchronize behavior facts with user documentation, CLI examples, and tests for pagination, search, formatting, and bounds.
-- Keep model/effort/speed commands and atomic dispatch-boundary guidance synchronized with the harness capability mapping.
+- Distinguish native `a0lite` commands and steering from the `agent-zero` ACP alias. Keep model/effort/speed commands and atomic dispatch-boundary guidance synchronized with the harness capability mapping.
 - Keep notification guidance on the concrete `--workdir`, exact `--origin`, and `--message` form used by task agents; do not teach task agents destination placeholders or stdin composition.
 - Keep the primary-election topic explicit about environment-identity detection, bounded legacy readiness, fresh-owner fencing, and the limits of explicit Unix socket access across compatible same-kernel containers.
 

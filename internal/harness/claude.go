@@ -17,11 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/agent0ai/spynel/internal/core"
 	"github.com/agent0ai/spynel/internal/fsx"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // Claude is a lightweight adapter around Claude Code print mode. It uses
@@ -715,7 +713,7 @@ func (c *Claude) runTurn(turn *claudeTurn, reader io.Reader) {
 			if detail := strings.TrimSpace(turn.stderr.String()); detail != "" {
 				terminal.Text += "\n" + detail
 			}
-			terminal.Text = claudeStartupDiagnostic(terminal.Text)
+			terminal.Text = providerDiagnostic(terminal.Text)
 			terminal.Execution = &core.ExecutionStatus{State: "error", Detail: terminal.Text}
 		}
 		if waitErr != nil && c.config.Stderr != nil {
@@ -740,35 +738,10 @@ func (c *Claude) runTurn(turn *claudeTurn, reader io.Reader) {
 		message += ": " + err.Error()
 	}
 	if turn.sessionID == "" {
-		message = claudeStartupDiagnostic(message)
+		message = providerDiagnostic(message)
 	}
 	c.finishClaudeTurn(turn, core.Event{Kind: core.EventError, Text: message, ThreadID: turn.sessionID, Done: true,
 		Execution: &core.ExecutionStatus{State: "error", Detail: message}})
-}
-
-var claudeStartupSecrets = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)((?:authorization|auth)\s*["']?\s*[:=]\s*)[^\r\n]+`),
-	regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:token|password|passwd|passphrase|secret|credential|api[_-]?key|access[_-]?key)[a-z0-9_.-]*\s*["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\r\n,;]+)`),
-	regexp.MustCompile(`(?i)(bearer\s+)[a-zA-Z0-9._~+/=-]+`),
-	regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://)[^/?#\s'"<>]+@`),
-	regexp.MustCompile(`(?i)(session[\s_-]*id\s*[:=]\s*)[^\s,;]+`),
-	regexp.MustCompile(`\b(?:sk-|ghp_|github_pat_)[a-zA-Z0-9_-]+`),
-}
-
-func claudeStartupDiagnostic(text string) string {
-	text = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return -1
-		}
-		return r
-	}, ansi.Strip(text))
-	for _, pattern := range claudeStartupSecrets {
-		text = pattern.ReplaceAllString(text, "${1}[REDACTED]")
-	}
-	if runes := []rune(text); len(runes) > 4096 {
-		text = string(runes[:2000]) + "\n[diagnostic middle omitted]\n" + string(runes[len(runes)-2000:])
-	}
-	return text
 }
 
 func (c *Claude) emitClaudeDelta(turn *claudeTurn, text string) {

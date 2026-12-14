@@ -10,12 +10,12 @@ import (
 
 func TestCatalogKeepsLeadingHarnessChoicesInProductOrder(t *testing.T) {
 	names := Names()
-	want := []string{"codex", "claude-code", "agent-zero"}
+	want := []string{"a0lite", "agent-zero", "codex", "claude-code"}
 	if len(names) < len(want) || !reflect.DeepEqual(names[:len(want)], want) {
 		t.Fatalf("leading harness choices = %#v, want %#v", names, want)
 	}
 	definition, ok := Lookup("agent-zero")
-	if !ok || definition.DisplayName != "Agent Zero CLI" || definition.Command != "a0" || !reflect.DeepEqual(definition.Args, []string{"acp"}) {
+	if !ok || definition.DisplayName != "Agent Zero Connector" || definition.Command != "a0" || !reflect.DeepEqual(definition.Args, []string{"acp"}) {
 		t.Fatalf("Agent Zero definition = %#v, %t", definition, ok)
 	}
 }
@@ -86,22 +86,18 @@ func TestDetectionSkipsPreACPAgentZero(t *testing.T) {
 }
 
 func TestDetectUsesCatalogPriorityAndAutomaticCommands(t *testing.T) {
-	seen := []string{}
-	definition, command, ok := Detect(func(name string) (string, error) {
-		seen = append(seen, name)
-		return "/tools/" + name, nil
-	})
-	if !ok || definition.Name != "codex" || command != "/tools/codex" || len(seen) != 1 {
-		t.Fatalf("detection = %#v, %q, %t, probes %#v", definition, command, ok, seen)
-	}
-	definition, command, ok = Detect(func(name string) (string, error) {
-		if name == "codex" {
-			return "", errors.New("missing")
+	lookPath := func(name string) (string, error) { return "/tools/" + name, nil }
+	for _, tc := range []struct{ output, name, command string }{
+		{"a0lite pipe 1", "a0lite", "a0lite"},
+		{"A0 ACP check OK", "agent-zero", "a0"},
+		{"", "codex", "codex"},
+	} {
+		definition, command, ok := detectWithProbe(lookPath, func(string, []string) (string, error) {
+			return tc.output, nil
+		})
+		if !ok || definition.Name != tc.name || command != "/tools/"+tc.command {
+			t.Fatalf("detection for %q = %#v, %q, %t", tc.output, definition, command, ok)
 		}
-		return "/tools/claude", nil
-	})
-	if !ok || definition.Name != "claude-code" || command != "/tools/claude" {
-		t.Fatalf("fallback detection = %#v, %q, %t", definition, command, ok)
 	}
 }
 
