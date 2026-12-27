@@ -93,5 +93,26 @@ func TestUnreadableLiveRegistrationBlocksCoordination(t *testing.T) {
 	if err := command.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatal("unreadable live child was stopped")
 	}
-	t.Log("real nondumpable registered child remained live and blocked preflight/restart")
+	// Model PID reuse by an unrelated process with no readable exe link.
+	record.StartTime = "previous-boot:1"
+	data, err := record.registryJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := processDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, fmt.Sprintf("%d.json", record.PID)), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if records, err := processRecords([]int{record.PID}); err != nil || len(records) != 0 {
+		t.Fatalf("reused unreadable PID: %d targets, %v", len(records), err)
+	}
+	if err := manager.CheckRestartable(); err != nil {
+		t.Fatalf("stale registration blocked update: %v", err)
+	}
+	if err := command.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatal("replacement process stopped")
+	}
 }

@@ -849,6 +849,25 @@ func TestVerifyProcessIsReadOnlyAndFenced(t *testing.T) {
 	}
 }
 
+func TestUnreadableRegistrationPIDReuse(t *testing.T) {
+	alive, start, err := inspectProcess(os.Getpid())
+	if err != nil || !alive || start == "" {
+		t.Fatalf("missing kernel identity: %v", err)
+	}
+	record := ProcessRegistration{PID: os.Getpid(), StartTime: start}
+	if !unreadableRegistrationLive(record) {
+		t.Fatal("ignored matching live registration")
+	}
+	record.StartTime = ""
+	if !unreadableRegistrationLive(record) {
+		t.Fatal("ignored registration without start evidence")
+	}
+	record.StartTime = "previous-boot:1"
+	if unreadableRegistrationLive(record) {
+		t.Fatal("reused PID with no executable blocked coordination")
+	}
+}
+
 func TestStaleRegistrationStartTimeIsNotAdopted(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())

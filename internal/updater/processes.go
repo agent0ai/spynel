@@ -232,6 +232,16 @@ func processRecords(ids []int) ([]ProcessRegistration, error) {
 	return records, nil
 }
 
+// Reinspect after reading the registration: the PID snapshot can predate a
+// replacement's registration. Never unlink a path another generation may own.
+func unreadableRegistrationLive(record ProcessRegistration) bool {
+	alive, start, err := inspectProcess(record.PID)
+	if err != nil {
+		return processAlive(record.PID)
+	}
+	return alive && (record.StartTime == "" || start == "" || record.StartTime == start)
+}
+
 func collectProcessRecords(ids []int) ([]ProcessRegistration, error) {
 	directory, err := processDirectory()
 	if err != nil {
@@ -252,7 +262,7 @@ func collectProcessRecords(ids []int) ([]ProcessRegistration, error) {
 		}
 		path, err := installationProcessPath(pid)
 		if err != nil {
-			if _, recordErr := readProcess(filepath.Join(directory, strconv.Itoa(pid)+".json")); recordErr == nil && processAlive(pid) {
+			if record, recordErr := readProcess(filepath.Join(directory, strconv.Itoa(pid)+".json")); recordErr == nil && unreadableRegistrationLive(record) {
 				return nil, fmt.Errorf("cannot verify executable of registered Spynel process %d: %w", pid, err)
 			}
 			continue
