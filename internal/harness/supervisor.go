@@ -464,6 +464,20 @@ func (s *Supervisor) signalReady() {
 	}
 }
 
+func (s *Supervisor) Catalog(ctx context.Context, query CatalogQuery) (ProviderCatalog, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	target, err := s.targetLocked()
+	if err != nil {
+		return ProviderCatalog{}, err
+	}
+	browser, ok := target.(ProviderBrowser)
+	if !ok {
+		return ProviderCatalog{}, errors.New("the active harness does not support provider selection")
+	}
+	return browser.Catalog(ctx, query)
+}
+
 func (s *Supervisor) Models(ctx context.Context) ([]Model, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

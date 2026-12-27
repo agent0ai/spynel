@@ -158,7 +158,7 @@ func run(args []string, version string) error {
 	switch args[0] {
 	case "send", "followup", "events", "notify", "command", "status", "run",
 		"jobs", "tasks", "goals", "job", "log", "logs", "stop", "new", "clear", "history",
-		"harness", "model", "effort", "speed", "verbose", "telegram", "restart", "config", "whatsapp":
+		"harness", "provider", "model", "effort", "speed", "verbose", "telegram", "restart", "config", "whatsapp":
 		unregister, err := updater.Detect(version).RegisterApplicationClient()
 		if err != nil {
 			return err
@@ -326,7 +326,7 @@ func run(args []string, version string) error {
 		return runFrameworkCLICommand("", args[1:], version)
 	case "status":
 		return runStatusCLICommand(args[1:], version, os.Stdout)
-	case "jobs", "tasks", "goals", "job", "log", "logs", "stop", "new", "clear", "history", "harness", "model", "effort", "speed", "verbose", "telegram", "restart":
+	case "jobs", "tasks", "goals", "job", "log", "logs", "stop", "new", "clear", "history", "harness", "provider", "model", "effort", "speed", "verbose", "telegram", "restart":
 		return runFrameworkCLICommand(args[0], args[1:], version)
 	case "conversation", "conversations":
 		return runConversationCommand(args[1:], os.Stdout)
@@ -1580,6 +1580,7 @@ Usage:
   spynel conversations resume   Branch any saved conversation into CLI
   spynel status [flags]          Show workspace and current conversation status
   spynel command [flags] NAME    Run any non-visual framework slash command
+  spynel provider [name]      List providers or browse one provider’s models
   spynel model|effort|speed ... Inspect or select model inference properties
   spynel verbose [on|off] Show or set global assistant progress
   spynel tasks [flags] [VIEW]   List durable tasks (open by default)

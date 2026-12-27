@@ -59,6 +59,7 @@ var slashCommands = []SlashCommand{
 	{Value: "/config get ", Usage: "/config get <key>", Description: "Read one configuration value"},
 	{Value: "/config set ", Usage: "/config set <key> <value>", Description: "Persist one configuration value"},
 	{Value: "/harness ", Usage: "/harness [name]", Description: "Show or select the coding harness"},
+	{Value: "/provider ", Usage: "/provider [name]", Description: "Browse harness providers and their models"},
 	{Value: "/model ", Usage: "/model [name]", Description: "Show or select the harness model"},
 	{Value: "/effort ", Usage: "/effort [level|inherit]", Description: "Show, select, or reset reasoning effort"},
 	{Value: "/speed ", Usage: "/speed [mode|inherit]", Description: "Show, select, or reset a model service mode"},

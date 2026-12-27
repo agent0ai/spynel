@@ -66,6 +66,7 @@ type WorkerRequest struct {
 	InstanceID     string
 	TermToken      string
 	Action         string
+	Catalog        *CatalogQuery `json:",omitempty"`
 	Sequence       uint64
 	Key            string
 	Prompt         string
@@ -211,6 +212,7 @@ type WorkerReply struct {
 	ConfigDigest [32]byte
 	Config       *HarnessConfig
 	Models       []Model
+	Catalog      *ProviderCatalog `json:",omitempty"`
 	Availability *WorkerAvailability
 }
 
@@ -563,9 +565,19 @@ func (h *workerHost) apply(request WorkerRequest) WorkerReply {
 		return h.control(request)
 	case "configure":
 		return h.configure(request)
-	case "models":
+	case "models", "catalog":
 		ctx, cancel := context.WithTimeout(h.supervisor.ctx, 10*time.Second)
 		defer cancel()
+		if request.Action == "catalog" {
+			if request.Catalog == nil {
+				return WorkerReply{Error: "missing catalog query"}
+			}
+			catalog, err := h.supervisor.Catalog(ctx, *request.Catalog)
+			if err != nil {
+				return WorkerReply{Error: err.Error()}
+			}
+			return WorkerReply{Catalog: &catalog}
+		}
 		models, err := h.supervisor.Models(ctx)
 		if err != nil {
 			return WorkerReply{Error: err.Error()}

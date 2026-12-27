@@ -236,11 +236,10 @@ func (s *Service) configurationScreenAction(ctx context.Context, screenID, actio
 		return &screen, true, nil
 	}
 	if screenID == "config" && action == "model" {
-		screen, err := s.modelScreen(ctx)
-		if screen != nil {
-			screen.ParentID = "config"
-		}
-		return screen, true, err
+		catalog, _ := s.modelCatalog(ctx, harness.CatalogQuery{})
+		screen := s.modelScreen(catalog)
+		screen.ParentID = "config"
+		return screen, true, nil
 	}
 	if (screenID == "telegram" || screenID == "whatsapp") && action == "wizard" {
 		screen := s.initialChannelWizard(screenID)
@@ -783,27 +782,107 @@ func (s *Service) harnessAvailability() (bool, string) {
 	return ready, detail
 }
 
-func (s *Service) modelCommand(ctx context.Context, message core.Message, remainder string, emit core.Emit) error {
-	if strings.TrimSpace(remainder) != "" {
-		return s.setSetting(message, "harness.model", remainder, emit)
+func (s *Service) providerBrowser() harness.ProviderBrowser {
+	definition, _ := harness.Lookup(s.Settings.Snapshot().Harness.Name)
+	if !definition.SupportsProviders {
+		return nil
+	}
+	if s.Orchestrator.Worker != nil {
+		return s.Orchestrator.Worker
+	}
+	browser, _ := s.Harness.(harness.ProviderBrowser)
+	return browser
+}
+
+func (s *Service) providerCommand(ctx context.Context, message core.Message, name string, emit core.Emit) error {
+	browser := s.providerBrowser()
+	if browser == nil {
+		return s.localReply(message, "Provider selection is available for A0 Lite and Pi. Use `/model` for this harness.", emit)
+	}
+	if name != "" {
+		return s.modelCommand(ctx, message, name, emit)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	catalog, err := browser.Catalog(ctx, harness.CatalogQuery{})
+	if err != nil || len(catalog.Providers) == 0 {
+		const unavailable = "No providers detected. Check the harness setup or enter a custom provider/model."
+		if message.Channel == "tui" && emit != nil {
+			screen := s.modelScreen(harness.ProviderCatalog{})
+			screen.Status = unavailable
+			emit(core.Event{Kind: core.EventScreen, Screen: screen, Local: true})
+			return nil
+		}
+		return s.localReply(message, unavailable+" Use `/model provider/model`.", emit)
+	}
+	current := catalog.Provider
+	if id, _, ok := strings.Cut(s.Settings.Snapshot().Harness.Model, "/"); ok {
+		current = id
+	}
+	ids := make([]string, 0, len(catalog.Providers))
+	for id := range catalog.Providers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	screen := &core.Screen{ID: "provider", Title: "Model provider", InitialControl: "select:" + current, SaveDisabled: true, Hints: selectionScreenHints()}
+	lines := []string{"Current provider: `" + emptyAs(current, "harness default") + "`", ""}
+	for _, id := range ids {
+		title := emptyAs(catalog.Providers[id], id)
+		screen.Controls = append(screen.Controls, core.ScreenControl{Key: "select:" + id, Kind: "action", Value: title, Description: modelChoiceDescription(id, id == current, false)})
+		lines = append(lines, fmt.Sprintf("- `%s` — %s", id, title))
 	}
 	if message.Channel == "tui" && emit != nil {
-		screen, err := s.modelScreen(ctx)
-		if err != nil {
-			return err
-		}
 		emit(core.Event{Kind: core.EventScreen, Screen: screen, Local: true})
 		return nil
 	}
-	current := "Current model: `" + emptyAs(s.Settings.Snapshot().Harness.Model, "harness default") + "`"
+	lines = append(lines, "", "Browse with `/provider <id>` or select with `/model provider/model`.")
+	return s.localReply(message, strings.Join(lines, "\n"), emit)
+}
+
+func (s *Service) modelCatalog(ctx context.Context, query harness.CatalogQuery) (harness.ProviderCatalog, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if browser := s.providerBrowser(); browser != nil {
+		if query.Model != nil {
+			return browser.Catalog(ctx, query)
+		}
+		if query.Provider == "" {
+			id, _, qualified := strings.Cut(s.Settings.Snapshot().Harness.Model, "/")
+			if !qualified {
+				catalog, err := browser.Catalog(ctx, harness.CatalogQuery{})
+				if err != nil {
+					return harness.ProviderCatalog{}, err
+				}
+				id = catalog.Provider
+			}
+			if id == "" {
+				return harness.ProviderCatalog{}, errors.New("choose a provider with /provider")
+			}
+			query.Provider = id
+		}
+		catalog, err := browser.Catalog(ctx, query)
+		catalog.Provider = query.Provider
+		return catalog, err
+	}
 	provider := s.modelProvider()
 	if provider == nil {
-		return s.localReply(message, current+"\n\nThe active harness does not provide a model catalog. Set an exact model with `/model <name>`.", emit)
+		return harness.ProviderCatalog{}, errors.New("the active harness does not provide a model catalog")
 	}
 	models, err := provider.Models(ctx)
-	if err != nil {
-		return s.localReply(message, current+"\n\nCannot load models: "+err.Error(), emit)
+	return harness.ProviderCatalog{Models: models}, err
+}
+
+func (s *Service) modelCommand(ctx context.Context, message core.Message, name string, emit core.Emit) error {
+	catalog, err := s.modelCatalog(ctx, harness.CatalogQuery{Provider: name})
+	if message.Channel == "tui" && emit != nil {
+		emit(core.Event{Kind: core.EventScreen, Screen: s.modelScreen(catalog), Local: true})
+		return nil
 	}
+	current := "Current model: `" + emptyAs(s.Settings.Snapshot().Harness.Model, "harness default") + "`"
+	if err != nil {
+		return s.localReply(message, current+"\n\nCannot load models: "+err.Error()+". Set an exact model with `/model <name>`.", emit)
+	}
+	models := catalog.Models
 	if len(models) == 0 {
 		return s.localReply(message, current+"\n\nThe active harness returned no available models. Set an exact model with `/model <name>`.", emit)
 	}
@@ -867,14 +946,16 @@ func (s *Service) modelPropertyCommand(ctx context.Context, message core.Message
 	return s.localReply(message, fmt.Sprintf("Current %s: `%s`. Supported: `%s`. Set with `/%s <value>` or reset with `/%s inherit`.", label, emptyAs(current, "inherit"), strings.Join(choices, "`, `"), property, property), emit)
 }
 
-func (s *Service) modelScreen(ctx context.Context) (*core.Screen, error) {
-	var models []harness.Model
-	if provider := s.modelProvider(); provider != nil {
-		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		models, _ = provider.Models(checkCtx)
-	}
+func (s *Service) modelScreen(catalog harness.ProviderCatalog) *core.Screen {
+	models, name := catalog.Models, catalog.Provider
 	current := s.Settings.Snapshot().Harness.Model
+	custom := "custom"
+	if name != "" {
+		custom += ":provider:" + name
+		if current != "" && !strings.Contains(current, "/") {
+			current = name + "/" + current
+		}
+	}
 	screen := &core.Screen{
 		ID: "model", Title: "Harness model", SaveDisabled: true,
 		Hints:          selectionScreenHints(),
@@ -886,6 +967,13 @@ func (s *Service) modelScreen(ctx context.Context) (*core.Screen, error) {
 		}},
 	}
 	currentFound := current == ""
+	if name != "" {
+		screen.Title += " · " + name
+		if current != "" && !strings.HasPrefix(current, name+"/") {
+			screen.InitialControl = ""
+			currentFound = true
+		}
+	}
 	for _, model := range models {
 		if strings.TrimSpace(model.ID) == "" {
 			continue
@@ -911,11 +999,14 @@ func (s *Service) modelScreen(ctx context.Context) (*core.Screen, error) {
 			Description: "Current custom model (not in the harness catalog)",
 		}}, screen.Controls...)
 	}
-	screen.Controls = append(screen.Controls, core.ScreenControl{Key: "custom", Kind: "action", Value: "Custom", Description: "Enter an exact model name"})
+	screen.Controls = append(screen.Controls, core.ScreenControl{Key: custom, Kind: "action", Value: "Custom", Description: "Enter an exact model name"})
 	if len(models) == 0 {
 		screen.Status = "No models detected. You can enter a custom model name."
+		if s.providerBrowser() != nil {
+			screen.Status = "No models detected. Choose a provider with /provider or enter a custom provider/model."
+		}
 	}
-	return screen, nil
+	return screen
 }
 
 func modelChoiceDescription(description string, current, defaultModel bool) string {
@@ -933,12 +1024,20 @@ func modelChoiceDescription(description string, current, defaultModel bool) stri
 }
 
 func (s *Service) selectionScreenAction(ctx context.Context, screenID, action string, values map[string]string) (*core.Screen, bool, error) {
+	if screenID == "provider" && strings.HasPrefix(action, "select:") {
+		catalog, _ := s.modelCatalog(ctx, harness.CatalogQuery{Provider: strings.TrimPrefix(action, "select:")})
+		return s.modelScreen(catalog), true, nil
+	}
 	if screenID != "harness" && screenID != "model" && !strings.HasPrefix(screenID, "model-effort:") && !strings.HasPrefix(screenID, "model-service:") {
 		return nil, false, nil
 	}
 	custom := action == "custom:select"
-	if action == "custom" && (screenID == "model" || strings.HasPrefix(screenID, "model-effort:")) {
+	name, scoped := strings.CutPrefix(action, "custom:provider:")
+	if screenID == "model" && (scoped || action == "custom") || strings.HasPrefix(screenID, "model-effort:") && action == "custom" {
 		label, current := "model", s.Settings.Snapshot().Harness.Model
+		if scoped && !strings.HasPrefix(current, name+"/") {
+			current = name + "/"
+		}
 		if screenID != "model" {
 			definition, _ := harness.Lookup(s.Settings.Snapshot().Harness.Name)
 			if !definition.SupportsEffort {
@@ -1033,7 +1132,7 @@ func (s *Service) selectionScreenAction(ctx context.Context, screenID, action st
 		}
 	} else {
 		model, err := s.catalogModel(ctx, selected)
-		if err != nil && !custom && selected != "" && selected != s.Settings.Snapshot().Harness.Model {
+		if err != nil && !custom && selected != "" && selected != s.Settings.Snapshot().Harness.Model && s.providerBrowser() == nil {
 			return nil, true, err
 		}
 		if model == nil {
@@ -1087,13 +1186,8 @@ func (s *Service) modelProvider() harness.ModelProvider {
 }
 
 func (s *Service) catalogModel(ctx context.Context, id string) (*harness.Model, error) {
-	provider := s.modelProvider()
-	if provider == nil {
-		return nil, errors.New("the active harness does not provide a model catalog")
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	models, err := provider.Models(checkCtx)
+	catalog, err := s.modelCatalog(ctx, harness.CatalogQuery{Model: &id})
+	models := catalog.Models
 	if err != nil {
 		return nil, fmt.Errorf("load models: %w", err)
 	}
@@ -1359,20 +1453,10 @@ func (s *Service) validateInferenceSettings(ctx context.Context, previous config
 	var model *harness.Model
 	needCatalog := modelChanged && (!explicitEffort && selected.Effort != "" || !explicitService && selected.ServiceMode != "") || explicitService && selected.ServiceMode != ""
 	if previous.Harness.Name == next.Harness.Name && needCatalog {
-		if provider := s.modelProvider(); provider != nil {
-			checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			models, err := provider.Models(checkCtx)
-			cancel()
-			if err != nil && explicitService && selected.ServiceMode != "" {
-				return fmt.Errorf("cannot validate model properties: %w", err)
-			}
-			for index := range models {
-				candidate := &models[index]
-				if candidate.ID == selected.Model || selected.Model == "" && candidate.Default {
-					model = candidate
-					break
-				}
-			}
+		var err error
+		model, err = s.catalogModel(ctx, selected.Model)
+		if err != nil && explicitService && selected.ServiceMode != "" {
+			return fmt.Errorf("cannot validate model properties: %w", err)
 		}
 	}
 

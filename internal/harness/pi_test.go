@@ -67,7 +67,9 @@ func TestPiRPCStreamsSettlesAndResumes(t *testing.T) {
 	if final.Kind != core.EventFinal || final.Text != "hello world" || final.FinalText == nil || *final.FinalText != "hello world" || pi.IsActive("chat") {
 		t.Fatalf("Pi final = %#v, active %t", final, pi.IsActive("chat"))
 	}
-	models, err := pi.Models(ctx)
+	id := "fixture/model-a"
+	catalog, err := pi.Catalog(ctx, CatalogQuery{Model: &id})
+	models := catalog.Models
 	if err != nil || len(models) != 1 || models[0].ID != "fixture/model-a" || models[0].DefaultEffort != "high" || strings.Join(models[0].Efforts, ",") != "off,low,medium,high" {
 		t.Fatalf("Pi models = %#v, %v", models, err)
 	}
@@ -129,9 +131,25 @@ func TestPiModelsUseRPCThinkingLevelsPerModel(t *testing.T) {
 	}
 	defer pi.Close()
 
-	models, err := pi.Models(ctx)
+	providers, err := pi.Catalog(ctx, CatalogQuery{})
+	if err != nil || providers.Provider != "fixture" || len(providers.Providers) != 2 {
+		t.Fatalf("Pi providers = %#v, %v", providers, err)
+	}
+	other, err := pi.Catalog(ctx, CatalogQuery{Provider: "other"})
+	if err != nil || len(other.Models) != 1 || other.Models[0].ID != "other/org/model" {
+		t.Fatalf("Pi other models = %#v, %v", other, err)
+	}
+	catalog, err := pi.Catalog(ctx, CatalogQuery{Provider: "fixture"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	models := catalog.Models
+	for i, model := range models {
+		detail, err := pi.Catalog(ctx, CatalogQuery{Model: &model.ID})
+		if err != nil || len(detail.Models) != 1 {
+			t.Fatalf("inspect %q: %#v, %v", model.ID, detail, err)
+		}
+		models[i] = detail.Models[0]
 	}
 	if len(models) != 3 {
 		t.Fatalf("Pi model count = %d, want 3: %#v", len(models), models)
@@ -158,7 +176,7 @@ func TestPiModelsUseRPCThinkingLevelsPerModel(t *testing.T) {
 	var sets, levelQueries, modelProbes int
 	for _, record := range readFixtureRecords(t, logPath) {
 		switch record.Method {
-		case "set_model":
+		case "set_model", "set_steering_mode", "set_follow_up_mode":
 			sets++
 		case "get_available_thinking_levels":
 			levelQueries++
@@ -172,7 +190,7 @@ func TestPiModelsUseRPCThinkingLevelsPerModel(t *testing.T) {
 		}
 	}
 	if sets != 0 || levelQueries != 3 || modelProbes != 3 {
-		t.Fatalf("Pi capability discovery = %d persistent set_model calls, %d level queries, %d runtime model probes; want 0, 3, 3", sets, levelQueries, modelProbes)
+		t.Fatalf("Pi capability discovery = %d persistent settings calls, %d level queries, %d runtime model probes; want 0, 3, 3", sets, levelQueries, modelProbes)
 	}
 }
 

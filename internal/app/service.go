@@ -1271,8 +1271,13 @@ func (s *Service) handleCommand(ctx context.Context, message core.Message, emit 
 		return s.configurationCommand(message, "whatsapp", remainder, emit)
 	case "harness":
 		return s.harnessCommand(message, remainder, emit)
+	case "provider":
+		return s.providerCommand(ctx, message, remainder, emit)
 	case "model", "models":
-		return s.modelCommand(ctx, message, remainder, emit)
+		if remainder != "" {
+			return s.setSetting(message, "harness.model", remainder, emit)
+		}
+		return s.modelCommand(ctx, message, "", emit)
 	case "effort":
 		return s.modelPropertyCommand(ctx, message, "effort", remainder, emit)
 	case "speed":

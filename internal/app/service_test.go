@@ -3030,6 +3030,79 @@ func TestModelCommandPersistsDuringActiveHarnessTurnForNextDispatch(t *testing.T
 	target.finish("next")
 }
 
+type browsingHarness struct{ *propertyServiceHarness }
+
+func (*browsingHarness) Catalog(_ context.Context, query harness.CatalogQuery) (harness.ProviderCatalog, error) {
+	if query.Model != nil {
+		return harness.ProviderCatalog{Models: []harness.Model{{ID: *query.Model, Efforts: []string{"high"}}}}, nil
+	}
+	switch query.Provider {
+	case "":
+		return harness.ProviderCatalog{Provider: "first", Providers: map[string]string{"second": "Other", "first": "Default"}}, nil
+	case "first", "second":
+		return harness.ProviderCatalog{Models: []harness.Model{{ID: query.Provider + "/org/model"}}}, nil
+	default:
+		return harness.ProviderCatalog{}, errors.New("unavailable")
+	}
+}
+
+func TestProviderSelectionScopesModelsUntilFinalCommit(t *testing.T) {
+	root := t.TempDir()
+	if err := workspace.Init(root, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := config.Load(config.PathForRoot(root))
+	cfg.Harness.Name = "pi"
+	cfg.Harness.Model = "first/old"
+	if err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	target := &browsingHarness{&propertyServiceHarness{serviceHarness: newServiceHarness()}}
+	service := New(cfg, target)
+	defer service.Close()
+	ctx := context.Background()
+	command := func(text string) *core.Screen {
+		t.Helper()
+		var screen *core.Screen
+		if err := service.Handle(ctx, core.Message{Channel: "tui", Conversation: "local", Text: text}, func(e core.Event) { screen = e.Screen }); err != nil || screen == nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		return screen
+	}
+	choose := func(screen *core.Screen, key string) *core.Screen {
+		t.Helper()
+		next, err := service.ScreenAction(ctx, screen.ID, key, nil)
+		if err != nil || next == nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		return next
+	}
+	providers := command("/provider")
+	if providers.ID != "provider" || providers.InitialControl != "select:first" || providers.Controls[1].Value != "Other" {
+		t.Fatal(providers)
+	}
+	models := choose(providers, "select:second")
+	if models.ID != "model" || len(models.Controls) != 3 || models.Controls[1].Key != "select:second/org/model" {
+		t.Fatal(models)
+	}
+	effort := choose(models, models.Controls[1].Key)
+	if !strings.HasPrefix(effort.ID, "model-effort:") || service.Settings.Snapshot().Harness.Model != "first/old" {
+		t.Fatal(effort)
+	}
+	choose(effort, "select:high")
+	saved, err := config.Load(config.PathForRoot(root))
+	if err != nil || saved.Harness.Model != "second/org/model" || saved.Harness.ReasoningEffort != "high" {
+		t.Fatalf("saved: %#v, %v", saved.Harness, err)
+	}
+	if got := command("/model"); got.InitialControl != "select:second/org/model" || len(got.Controls) != 3 {
+		t.Fatal(got)
+	}
+	missing := command("/provider missing")
+	if len(missing.Controls) != 2 || missing.Controls[0].Key != "select:" || choose(missing, missing.Controls[1].Key).Controls[0].Value != "missing/" {
+		t.Fatal(missing)
+	}
+}
+
 func TestModelSelectionDefersAtomicPropertyCommitUntilFinalStep(t *testing.T) {
 	root := t.TempDir()
 	if err := workspace.Init(root, false); err != nil {
@@ -4038,10 +4111,7 @@ func TestCustomScreensDeclareContextSpecificHints(t *testing.T) {
 		{name: "whatsapp wizard", screen: service.whatsappWizardScreen("mode", nil), want: wizardScreenHints()},
 		{name: "harness selection", screen: service.HarnessScreen(false), want: selectionScreenHints()},
 	}
-	model, err := service.modelScreen(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	model := service.modelScreen(harness.ProviderCatalog{})
 	tests = append(tests, struct {
 		name   string
 		screen core.Screen

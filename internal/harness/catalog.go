@@ -15,23 +15,24 @@ import (
 // Definition is one built-in coding harness that Spynel can discover and
 // launch without exposing executable paths or provider-specific flags.
 type Definition struct {
-	Name           string
-	DisplayName    string
-	Command        string
-	Args           []string
-	Env            []string
-	Description    string
-	InstallURL     string
-	CheckArgs      []string
-	CheckOutput    string
-	Custom         bool
-	SupportsEffort bool
-	factory        Factory
+	Name              string
+	DisplayName       string
+	Command           string
+	Args              []string
+	Env               []string
+	Description       string
+	InstallURL        string
+	CheckArgs         []string
+	CheckOutput       string
+	Custom            bool
+	SupportsEffort    bool
+	SupportsProviders bool
+	factory           Factory
 }
 
 var catalog = []Definition{
 	{
-		Name: "a0lite", DisplayName: "Agent Zero Lite", Command: "a0lite", SupportsEffort: true,
+		Name: "a0lite", DisplayName: "Agent Zero Lite", Command: "a0lite", SupportsEffort: true, SupportsProviders: true,
 		Description: "Agent Zero Lite via native commands", InstallURL: "https://github.com/agent0ai/a0lite",
 		CheckArgs: []string{"--session=", "pipe", "--check"}, CheckOutput: "a0lite pipe 1",
 		factory: func(cfg HarnessConfig) (Harness, error) { return NewA0Lite(cfg) },
@@ -51,7 +52,7 @@ var catalog = []Definition{
 		factory: func(cfg HarnessConfig) (Harness, error) { return NewClaude(cfg) },
 	},
 	{
-		Name: "pi", DisplayName: "Pi", Command: "pi", SupportsEffort: true,
+		Name: "pi", DisplayName: "Pi", Command: "pi", SupportsEffort: true, SupportsProviders: true,
 		Description: "Pi coding agent via native RPC", InstallURL: "https://github.com/earendil-works/pi",
 		factory: func(cfg HarnessConfig) (Harness, error) { return NewPi(cfg) },
 	},

@@ -392,14 +392,45 @@ func (p *Pi) Close() error {
 	return waitProviderProcesses(&p.processWait)
 }
 
-func (p *Pi) Models(ctx context.Context) ([]Model, error) {
+func (p *Pi) Catalog(ctx context.Context, query CatalogQuery) (ProviderCatalog, error) {
+	models, err := p.availableModels(ctx)
+	if err != nil {
+		return ProviderCatalog{}, err
+	}
+	var result ProviderCatalog
+	if query.Model == nil && query.Provider == "" {
+		result.Providers = map[string]string{}
+	}
+	for _, model := range models {
+		name, _, _ := strings.Cut(model.ID, "/")
+		if model.Default {
+			result.Provider = name
+		}
+		switch {
+		case query.Model != nil:
+			if model.ID == *query.Model || *query.Model == "" && model.Default {
+				if err := p.thinkingLevels(ctx, &model); err != nil {
+					return ProviderCatalog{}, err
+				}
+				result.Models = []Model{model}
+				return result, nil
+			}
+		case query.Provider == "":
+			result.Providers[name] = name
+		case query.Provider == name:
+			result.Models = append(result.Models, model)
+		}
+	}
+	return result, nil
+}
+
+func (p *Pi) availableModels(ctx context.Context) ([]Model, error) {
 	p.mu.Lock()
-	if p.modelCatalog != nil {
-		models := append([]Model(nil), p.modelCatalog...)
-		p.mu.Unlock()
+	models := p.modelCatalog
+	p.mu.Unlock()
+	if models != nil {
 		return models, nil
 	}
-	p.mu.Unlock()
 	process, err := p.startProcess(ctx, "", piSession{}, true, "", "")
 	if err != nil {
 		return nil, err
@@ -411,60 +442,60 @@ func (p *Pi) Models(ctx context.Context) ([]Model, error) {
 	}
 	var response struct {
 		Models []struct {
-			ID        string `json:"id"`
-			Name      string `json:"name"`
-			Provider  string `json:"provider"`
-			Reasoning bool   `json:"reasoning"`
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			Provider string `json:"provider"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(data, &response); err != nil {
 		return nil, fmt.Errorf("decode Pi model catalog: %w", err)
 	}
-	models := make([]Model, 0, len(response.Models))
+	models = make([]Model, 0, len(response.Models))
 	for _, item := range response.Models {
-		id := item.ID
-		if item.Provider != "" && !strings.Contains(id, "/") {
-			id = item.Provider + "/" + id
-		}
+		id := piCatalogModelID(item.Provider, item.ID)
 		if id == "" {
 			continue
 		}
+		if item.Name == "" {
+			item.Name = id
+		}
 		model := Model{ID: id, DisplayName: item.Name, Default: id == process.modelID}
-		if model.DisplayName == "" {
-			model.DisplayName = id
-		}
-		// Pi's set_model RPC persists the selected model as Pi's global default.
-		// Probe each model in its own no-session process instead: the --model CLI
-		// option is a runtime override and does not mutate Pi's settings.
-		modelProcess, err := p.startProcess(ctx, "", piSession{}, true, id, "")
-		if err != nil {
-			return nil, fmt.Errorf("start Pi capability discovery for model %q: %w", id, err)
-		}
-		levelsData, err := modelProcess.call(ctx, map[string]any{"type": "get_available_thinking_levels"}, nil)
-		modelProcess.close()
-		if err != nil {
-			return nil, fmt.Errorf("list Pi thinking levels for model %q: %w", id, err)
-		}
-		var levelsResponse struct {
-			Levels []string `json:"levels"`
-		}
-		if err := json.Unmarshal(levelsData, &levelsResponse); err != nil {
-			return nil, fmt.Errorf("decode Pi thinking levels for model %q: %w", id, err)
-		}
-		// Pi documents ["off"] as the sentinel for a model without reasoning.
-		// Such a model should keep the dependent selection flow short.
-		if !(len(levelsResponse.Levels) == 1 && levelsResponse.Levels[0] == "off") {
-			model.Efforts = append([]string(nil), levelsResponse.Levels...)
-			if model.Default && containsString(model.Efforts, process.thinkingLevel) {
-				model.DefaultEffort = process.thinkingLevel
-			}
+		if model.Default {
+			model.DefaultEffort = process.thinkingLevel
 		}
 		models = append(models, model)
 	}
 	p.mu.Lock()
-	p.modelCatalog = append([]Model(nil), models...)
+	p.modelCatalog = models
 	p.mu.Unlock()
 	return models, nil
+}
+
+// Probe only the chosen model. Pi's set_model RPC would change its saved default.
+func (p *Pi) thinkingLevels(ctx context.Context, model *Model) error {
+	process, err := p.startProcess(ctx, "", piSession{}, true, model.ID, "")
+	if err != nil {
+		return err
+	}
+	defer process.close()
+	data, err := process.call(ctx, map[string]any{"type": "get_available_thinking_levels"}, nil)
+	if err != nil {
+		return fmt.Errorf("list Pi thinking levels for model %q: %w", model.ID, err)
+	}
+	var response struct {
+		Levels []string `json:"levels"`
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return fmt.Errorf("decode Pi thinking levels for model %q: %w", model.ID, err)
+	}
+	// Pi reports just "off" for a model without reasoning.
+	if len(response.Levels) != 1 || response.Levels[0] != "off" {
+		model.Efforts = response.Levels
+	}
+	if !containsString(model.Efforts, model.DefaultEffort) {
+		model.DefaultEffort = ""
+	}
+	return nil
 }
 
 func containsString(values []string, wanted string) bool {
@@ -610,6 +641,9 @@ func (p *Pi) startProcess(ctx context.Context, key string, session piSession, ep
 	process.session = piSession{ID: state.SessionID, Path: state.SessionFile, Policy: piSessionPolicy(cfg)}
 	process.modelID = piCatalogModelID(state.Model.Provider, state.Model.ID)
 	process.thinkingLevel = state.ThinkingLevel
+	if ephemeral {
+		return process, nil // Queue mode RPCs persist Pi settings.
+	}
 	if _, err := process.call(ctx, map[string]any{"type": "set_steering_mode", "mode": "all"}, nil); err != nil {
 		process.close()
 		return nil, fmt.Errorf("configure Pi steering queue: %w", err)
@@ -618,21 +652,19 @@ func (p *Pi) startProcess(ctx context.Context, key string, session piSession, ep
 		process.close()
 		return nil, fmt.Errorf("configure Pi follow-up queue: %w", err)
 	}
-	if !ephemeral {
-		p.mu.Lock()
-		p.sessions[key] = process.session
-		err = p.saveSessionsLocked()
-		p.mu.Unlock()
-		if err != nil {
-			process.close()
-			return nil, err
-		}
+	p.mu.Lock()
+	p.sessions[key] = process.session
+	err = p.saveSessionsLocked()
+	p.mu.Unlock()
+	if err != nil {
+		process.close()
+		return nil, err
 	}
 	return process, nil
 }
 
 func piCatalogModelID(provider, id string) string {
-	if provider != "" && id != "" && !strings.Contains(id, "/") {
+	if provider != "" && id != "" {
 		return provider + "/" + id
 	}
 	return id

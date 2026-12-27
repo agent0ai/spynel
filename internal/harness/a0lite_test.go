@@ -20,6 +20,17 @@ func runLiteFixture() int {
 		fmt.Println("a0lite pipe 1")
 		return 0
 	}
+	if slices.Contains(os.Args, "catalog") {
+		switch os.Args[len(os.Args)-1] {
+		case "catalog":
+			fmt.Println(`{"provider":"test","model":"org/model","providers":{"test":"Test API"}}`)
+		case "test":
+			fmt.Println(`{"model":"org/model","models":["org/model"]}`)
+		default:
+			return 1
+		}
+		return 0
+	}
 	fmt.Println(`{"session":"chat1"}`)
 	in := json.NewDecoder(os.Stdin)
 	for {
@@ -44,6 +55,27 @@ func runLiteFixture() int {
 			fmt.Println(`{"assistant":"working"}`)
 			fmt.Println(`{"tool":"test"}`)
 		}
+	}
+}
+
+func TestA0LiteCatalog(t *testing.T) {
+	command, root, _ := portableHarnessFixture(t, "a0lite")
+	a, err := NewA0Lite(HarnessConfig{Command: command, Cwd: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	defer a.Close()
+	providers, err := a.Catalog(ctx, CatalogQuery{})
+	if err != nil || providers.Provider != "test" || providers.Providers["test"] != "Test API" {
+		t.Fatalf("providers: %#v, %v", providers, err)
+	}
+	catalog, err := a.Catalog(ctx, CatalogQuery{Provider: "test"})
+	if err != nil || len(catalog.Models) != 1 || !catalog.Models[0].Default || catalog.Models[0].ID != "test/org/model" {
+		t.Fatalf("models: %#v, %v", catalog, err)
+	}
+	if _, err := a.Catalog(ctx, CatalogQuery{Provider: "missing"}); err == nil || len(a.sessions) != 0 {
+		t.Fatalf("unknown provider: %v, sessions: %d", err, len(a.sessions))
 	}
 }
 

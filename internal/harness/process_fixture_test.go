@@ -402,6 +402,7 @@ func runPiFixture(mode string) int {
 				models = append(models,
 					map[string]any{"id": "model-off", "name": "Model Off", "provider": "fixture", "reasoning": false},
 					map[string]any{"id": "model-max", "name": "Model Max", "provider": "fixture", "reasoning": false},
+					map[string]any{"id": "org/model", "name": "Nested", "provider": "other"},
 				)
 			}
 			respond(message, map[string]any{"models": models})

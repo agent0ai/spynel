@@ -119,6 +119,23 @@ type ModelProvider interface {
 	Models(context.Context) ([]Model, error)
 }
 
+// An empty query lists providers. Name one provider to list its qualified
+// model IDs, or inspect one model's properties (empty ID: harness default).
+type CatalogQuery struct {
+	Provider string
+	Model    *string
+}
+
+type ProviderBrowser interface {
+	Catalog(context.Context, CatalogQuery) (ProviderCatalog, error)
+}
+
+type ProviderCatalog struct {
+	Provider  string
+	Providers map[string]string
+	Models    []Model
+}
+
 // ModelDispatcher snapshots a forward-looking model selection independently
 // from the adapter instance. Supervisor takes this snapshot at dispatch
 // admission so a concurrent configuration commit has one deterministic order:

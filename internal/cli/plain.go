@@ -17,6 +17,7 @@ import (
 	"github.com/agent0ai/spynel/internal/app"
 	"github.com/agent0ai/spynel/internal/config"
 	"github.com/agent0ai/spynel/internal/core"
+	"github.com/agent0ai/spynel/internal/harness"
 	"github.com/agent0ai/spynel/internal/history"
 	"github.com/agent0ai/spynel/internal/instance"
 	"github.com/agent0ai/spynel/internal/localapi"
@@ -340,9 +341,7 @@ func workflowListAliasArgs(args []string) []string {
 }
 
 // runFrameworkMessageMode routes shared slash commands through the owner when
-// present, but deliberately does not start a coding harness for an offline
-// one-shot command. Configuration, histories, logs, tasks, and extensions are
-// application behavior and must remain usable before a harness is installed.
+// present. Only explicit catalog inspection needs a local adapter.
 func runFrameworkMessageMode(configPath, conversation, text, version string, options messageRunOptions) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
@@ -360,6 +359,12 @@ func runFrameworkMessageMode(configPath, conversation, text, version string, opt
 		return err
 	}
 	defer service.Close()
+	command, arg := core.ParseCommand("cli", text)
+	definition, _ := harness.Lookup(cfg.Harness.Name)
+	inspect := command == "provider" || arg == "" && (command == "model" || command == "models" || command == "effort")
+	if definition.SupportsProviders && inspect {
+		_ = service.Harness.Start(ctx) // The shared command reports discovery failures and manual options.
+	}
 	runLocal := func() error {
 		return runMessageWithOutput(ctx, service.Handle, conversation, text, options)
 	}

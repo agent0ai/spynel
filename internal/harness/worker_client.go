@@ -199,6 +199,17 @@ func (c *WorkerClient) Info() WorkerInfo { return c.record.Info }
 // Close detaches only. Destructive shutdown is an explicit fenced operation.
 func (c *WorkerClient) Close() { c.client.CloseIdleConnections() }
 
+func (c *WorkerClient) Catalog(ctx context.Context, query CatalogQuery) (ProviderCatalog, error) {
+	reply, err := c.Call(ctx, WorkerRequest{Action: "catalog", Catalog: &query})
+	if err != nil {
+		return ProviderCatalog{}, err
+	}
+	if reply.Catalog == nil {
+		return ProviderCatalog{}, errors.New("missing worker provider catalog")
+	}
+	return *reply.Catalog, nil
+}
+
 // Models reads the owning adapter's capabilities without admitting work.
 func (c *WorkerClient) Models(ctx context.Context) ([]Model, error) {
 	reply, err := c.Call(ctx, WorkerRequest{Action: "models"})

@@ -157,6 +157,49 @@ func (a *A0Lite) remember(key string, s liteSession) error {
 	return nil
 }
 
+func (a *A0Lite) Catalog(ctx context.Context, query CatalogQuery) (ProviderCatalog, error) {
+	if query.Model != nil {
+		// A0 Lite accepts manual effort; its model list has no effort metadata.
+		label := *query.Model
+		if label == "" {
+			label = "Harness default"
+		}
+		return ProviderCatalog{Models: []Model{{ID: *query.Model, DisplayName: label}}}, nil
+	}
+	name := query.Provider
+	args := []string{"--session=", "pipe", "catalog"}
+	if name != "" {
+		args = append(args, name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, a.cfg.Command, args...)
+	output := newTailBuffer(liteLimit + 1)
+	cmd.Dir, cmd.Stdout, cmd.WaitDelay = a.cfg.Cwd, output, 2*time.Second
+	if err := startProvider(cmd, a.cfg.processOwner); err != nil {
+		return ProviderCatalog{}, err
+	}
+	if err := cmd.Wait(); err != nil {
+		return ProviderCatalog{}, errors.New("cannot load A0 Lite catalog; check provider setup and Pipe catalog support")
+	}
+	var result struct {
+		Provider, Model string
+		Providers       map[string]string
+		Models          []string
+	}
+	data := output.String()
+	if len(data) > liteLimit || json.Unmarshal([]byte(data), &result) != nil || (name == "" && result.Providers == nil) || (name != "" && result.Models == nil) {
+		return ProviderCatalog{}, errors.New("invalid A0 Lite catalog")
+	}
+	catalog := ProviderCatalog{Provider: result.Provider, Providers: result.Providers}
+	for _, id := range result.Models {
+		if id != "" {
+			catalog.Models = append(catalog.Models, Model{ID: name + "/" + id, DisplayName: id, Default: id == result.Model})
+		}
+	}
+	return catalog, nil
+}
+
 func (a *A0Lite) SetInference(s InferenceSelection) {
 	a.mu.Lock()
 	a.selection = s
