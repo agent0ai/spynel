@@ -134,6 +134,17 @@ func (m *Manager) workerUpdate(ctx context.Context, worker ProcessRegistration, 
 	if worker.Installation != m.InstallationRoot() || !m.ownsProcessPath(m.InstallationRoot(), worker.Executable) {
 		return errors.New("worker installation identity is inconsistent")
 	}
+	// Pause and retirement can straddle npm publication. Recheck the
+	// logical package in both filesystem views before each socket operation.
+	if m.PackageRoot != "" {
+		same, err := sameNPMPackage(m.PackageRoot, worker)
+		if err != nil {
+			return err
+		}
+		if !same {
+			return errors.New("worker no longer belongs to this npm package")
+		}
+	}
 	if err := VerifyProcess(worker); err != nil {
 		return err
 	}
@@ -198,7 +209,7 @@ func (m *Manager) BeginWorkerUpdate(ctx context.Context, protocol int) (*WorkerU
 		guard.Close()
 		return nil, err
 	}
-	records, err := liveProcesses()
+	records, err := m.updateProcesses()
 	if err != nil {
 		guard.Close()
 		return nil, err

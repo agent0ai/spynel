@@ -297,6 +297,33 @@ func collectProcessRecords(ids []int) ([]ProcessRegistration, error) {
 	return records, nil
 }
 
+// updateProcesses resolves all plausible owners before even deciding whether
+// a protocol replacement is needed. Keep global shutdown discovery separate.
+func (m *Manager) updateProcesses() ([]ProcessRegistration, error) {
+	records, err := liveProcesses()
+	if err != nil {
+		return nil, err
+	}
+	root := m.InstallationRoot()
+	owned := records[:0]
+	for _, record := range records {
+		if record.Installation != root && !m.ownsProcessPath(root, record.Executable) {
+			continue
+		}
+		if m.PackageRoot != "" {
+			same, err := sameNPMPackage(root, record)
+			if err != nil {
+				return nil, err
+			}
+			if !same {
+				continue
+			}
+		}
+		owned = append(owned, record)
+	}
+	return owned, nil
+}
+
 // CheckRestartable refuses to strand an older, unregistered process silently.
 func (m *Manager) CheckRestartable() error {
 	return m.CheckRestartableFor(core.WorkerProtocol)
@@ -312,19 +339,18 @@ func (m *Manager) CheckRestartableFor(workerProtocol int) error {
 	if m.PackageRoot != "" && !m.CoordinatedUpdates {
 		return errors.New("this npm launcher does not support coordinated updates; run the installed spynel killall command once, then relaunch Spynel")
 	}
-	records, err := liveProcesses()
+	records, err := m.updateProcesses()
 	if err != nil {
 		return err
 	}
 	replacement := workerProtocol <= 0
 	for _, record := range records {
-		if record.HarnessWorker && (record.Installation == root || m.ownsProcessPath(root, record.Executable)) && record.WorkerProtocol != workerProtocol {
+		if record.HarnessWorker && record.WorkerProtocol != workerProtocol {
 			replacement = true
 		}
 	}
 	for _, record := range records {
-		owned := record.Installation == root || m.ownsProcessPath(root, record.Executable)
-		if record.HarnessWorker && owned && (workerProtocol <= 0 || record.WorkerProtocol <= 0 || record.WorkerProtocol != workerProtocol) {
+		if record.HarnessWorker && (workerProtocol <= 0 || record.WorkerProtocol <= 0 || record.WorkerProtocol != workerProtocol) {
 			if err := m.workerUpdate(context.Background(), record, "check", ProcessRegistration{}); err != nil {
 				return err
 			}
@@ -332,16 +358,16 @@ func (m *Manager) CheckRestartableFor(workerProtocol int) error {
 		if record.DiagnosticReader || record.ProviderGuardian || record.HarnessWorker || record.ApplicationClient {
 			continue
 		}
-		if owned && replacement && !record.WorkerUpdates {
+		if replacement && !record.WorkerUpdates {
 			return errors.New("an older application cannot fence worker launch during replacement; drain work and pending delivery, then run spynel killall, update and relaunch once")
 		}
-		if record.SupervisorPID != 0 && (record.Installation == root || m.ownsProcessPath(root, record.Executable)) {
+		if record.SupervisorPID != 0 {
 			parent, err := ProcessRecord(record.SupervisorPID)
 			if err != nil || !parent.Supervisor || parent.Generation != record.SupervisorGeneration || !relatedProcesses(parent, record) {
 				return errors.New("linked executor has no verified supervisor; run spynel killall once, then relaunch Spynel")
 			}
 		}
-		if (record.Installation == root || m.ownsProcessPath(root, record.Executable)) && (record.Generation == "" || record.Installation != root || m.PackageRoot != "" && !record.CoordinatedUpdates) {
+		if record.Generation == "" || record.Installation != root || m.PackageRoot != "" && !record.CoordinatedUpdates {
 			return fmt.Errorf("Spynel process %d has no valid coordinated-restart registration; run spynel killall once, then launch the current version", record.PID)
 		}
 	}
@@ -357,7 +383,7 @@ func (m *Manager) RestartInstances(ctx context.Context, version string) (int, er
 	if err := m.CheckRestartable(); err != nil {
 		return 0, err
 	}
-	records, err := liveProcesses()
+	records, err := m.updateProcesses()
 	if err != nil {
 		return 0, err
 	}

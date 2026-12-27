@@ -39,6 +39,8 @@
 
 - Native registrations advertise participation in the installation worker-launch gate as registry-only metadata. Unknown/incompatible replacement refuses an older application without that capability, even if it currently has no worker, so it cannot launch an unfenced predecessor during publication. Known-compatible restart behavior remains unchanged.
 
+- For Linux npm updates, registry and executable paths only nominate candidates. Before protocol selection, fencing, worker control or restart selection, compare the logical package directory in both process roots under stable native identity. Keep shared bind mounts and npm rename handling; exclude proven distinct directories and refuse ambiguous live owners. Never use image inode or namespace differences as package identity. Global shutdown discovery remains separate.
+
 ## Child DOX Index
 
 No child DOX files.

@@ -175,3 +175,15 @@ func TestWorkerUpdatePreservesAdmissionAndDelivery(t *testing.T) {
 		t.Fatal("idle replacement did not confirm native death")
 	}
 }
+
+func TestWorkerUpdateDefersJournalFailure(t *testing.T) {
+	host, _ := newWorkerConfigurationHost(t)
+	check := updater.WorkerUpdateRequest{Action: "check"}
+	if err := host.applyUpdate(check); err != nil {
+		t.Fatal(err)
+	}
+	host.failure = errors.New("synthetic journal failure")
+	if err := host.applyUpdate(check); err == nil {
+		t.Fatal("update ignored journal failure")
+	}
+}
