@@ -1,7 +1,7 @@
 {
   "name": "spynel",
   "version": "0.0.0-development",
-  "workerProtocol": 21,
+  "workerProtocol": 22,
   "description": "A non-AI orchestration layer connecting one human to many coding agents",
   "license": "MIT",
   "keywords": [

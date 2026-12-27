@@ -134,7 +134,7 @@ spynel log search webhook
 spynel stop --conversation deploy
 spynel clear --conversation deploy
 spynel harness codex
-spynel provider                  # list A0 Lite or Pi providers
+spynel provider                  # list A0 Lite, Pi, or OpenCode providers
 spynel provider openrouter       # list one provider’s models
 spynel model gpt-5
 spynel telegram on

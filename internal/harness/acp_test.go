@@ -10,6 +10,52 @@ import (
 	"github.com/agent0ai/spynel/internal/core"
 )
 
+func TestOpenCodeCatalogAndModelSelection(t *testing.T) {
+	command, root, logPath := portableHarnessFixture(t, "acp-lifecycle")
+	s := NewSupervisor(NewBuiltinRegistry(), HarnessConfig{Name: "opencode", Command: command, Cwd: root})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	all, err := s.Catalog(ctx, CatalogQuery{})
+	if err != nil || all.Provider != "" || len(all.Providers) != 2 || all.Providers["test"] != "test" || len(all.Models) != 2 {
+		t.Fatalf("OpenCode catalog = %#v, %v", all, err)
+	}
+	one, err := s.Catalog(ctx, CatalogQuery{Provider: "test"})
+	if err != nil || len(one.Models) != 1 || one.Models[0].ID != "test/org/model" || one.Models[0].DisplayName != "org/model" {
+		t.Fatalf("OpenCode models = %#v, %v", one, err)
+	}
+	for _, record := range readFixtureRecords(t, logPath) {
+		if strings.HasPrefix(record.Method, "session/") {
+			t.Fatal("discovery opened a session")
+		}
+	}
+	if err := s.CommitModel(one.Models[0].ID, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{}, 1)
+	if _, _, err := s.Send(ctx, "chat", "hello", func(e core.Event) {
+		if e.Done {
+			done <- struct{}{}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	for _, record := range readFixtureRecords(t, logPath) {
+		if record.Method == "session/set_config_option" && strings.Contains(string(record.Params), `"value":"test/org/model"`) {
+			return
+		}
+	}
+	t.Fatal("missing qualified ACP model selection")
+}
+
 func TestACPStreamsPersistsAndResumesSessions(t *testing.T) {
 	command, root, logPath := portableHarnessFixture(t, "acp-lifecycle")
 	sessionsPath := filepath.Join(root, "sessions.json")

@@ -361,9 +361,11 @@ func runFrameworkMessageMode(configPath, conversation, text, version string, opt
 	defer service.Close()
 	command, arg := core.ParseCommand("cli", text)
 	definition, _ := harness.Lookup(cfg.Harness.Name)
-	inspect := command == "provider" || arg == "" && (command == "model" || command == "models" || command == "effort")
+	inspect := command == "provider" || arg == "" && (command == "model" || command == "models" || command == "effort" && definition.SupportsEffort)
 	if definition.SupportsProviders && inspect {
-		_ = service.Harness.Start(ctx) // The shared command reports discovery failures and manual options.
+		startup, stop := context.WithTimeout(ctx, 10*time.Second)
+		defer stop()
+		_ = service.Harness.Start(startup) // The shared command reports discovery failures and manual options.
 	}
 	runLocal := func() error {
 		return runMessageWithOutput(ctx, service.Handle, conversation, text, options)

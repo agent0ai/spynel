@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/agent0ai/spynel/internal/core"
 	"github.com/agent0ai/spynel/internal/fsx"
@@ -131,6 +133,41 @@ func NewACP(cfg HarnessConfig) (*ACP, error) {
 		return nil, err
 	}
 	return adapter, nil
+}
+
+// OpenCode lists qualified IDs outside ACP without creating a session.
+func (a *ACP) Catalog(ctx context.Context, query CatalogQuery) (ProviderCatalog, error) {
+	a.mu.Lock()
+	cfg := a.config
+	a.mu.Unlock()
+	if cfg.Name != "opencode" {
+		return ProviderCatalog{}, errors.New("the active harness does not support provider selection")
+	}
+	if query.Model != nil {
+		return ProviderCatalog{Models: []Model{{ID: *query.Model}}}, nil
+	}
+	data, err := catalogOutput(ctx, cfg, "models")
+	if err != nil {
+		return ProviderCatalog{}, errors.New("cannot load OpenCode models; check provider setup")
+	}
+	var catalog ProviderCatalog
+	if query.Provider == "" {
+		catalog.Providers = map[string]string{}
+	}
+	for line := range strings.Lines(data) {
+		id := strings.TrimSpace(line)
+		provider, model, _ := strings.Cut(id, "/")
+		if provider == "" || model == "" || len(id) > 1024 || !utf8.ValidString(id) || strings.IndexFunc(id, unicode.IsControl) >= 0 || strings.IndexFunc(id, unicode.IsSpace) >= 0 {
+			continue
+		}
+		if query.Provider == "" {
+			catalog.Providers[provider] = provider
+		} else if provider != query.Provider {
+			continue
+		}
+		catalog.Models = append(catalog.Models, Model{ID: id, DisplayName: model})
+	}
+	return catalog, nil
 }
 
 func (a *ACP) FollowUpMode() FollowUpMode { return FollowUpQueue }

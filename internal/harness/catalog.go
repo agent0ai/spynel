@@ -76,7 +76,7 @@ func acpDefinition(name, displayName, command string, args []string, description
 	environment := append([]string(nil), env...)
 	return Definition{
 		Name: name, DisplayName: displayName, Command: command, Args: defaults, Env: environment,
-		Description: description, InstallURL: installURL,
+		Description: description, InstallURL: installURL, SupportsProviders: name == "opencode",
 		factory: func(cfg HarnessConfig) (Harness, error) {
 			if len(cfg.Args) == 0 {
 				cfg.Args = append([]string(nil), defaults...)
@@ -94,6 +94,26 @@ func acpDefinitionWithCheck(name, displayName, command string, args, checkArgs [
 	definition.CheckArgs = append([]string(nil), checkArgs...)
 	definition.CheckOutput = checkOutput
 	return definition
+}
+
+func catalogOutput(ctx context.Context, cfg HarnessConfig, args ...string) (string, error) {
+	const limit = 16 << 20
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cfg.Command, args...)
+	output := newTailBuffer(limit + 1)
+	cmd.Dir, cmd.Stdout, cmd.WaitDelay = cfg.Cwd, output, 2*time.Second
+	if err := startProvider(cmd, cfg.processOwner); err != nil {
+		return "", err
+	}
+	if err := cmd.Wait(); err != nil {
+		return "", err
+	}
+	data := output.String()
+	if len(data) > limit {
+		return "", errors.New("catalog too large")
+	}
+	return data, nil
 }
 
 func newCodexFromHarnessConfig(cfg HarnessConfig) (Harness, error) {

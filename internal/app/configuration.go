@@ -797,7 +797,7 @@ func (s *Service) providerBrowser() harness.ProviderBrowser {
 func (s *Service) providerCommand(ctx context.Context, message core.Message, name string, emit core.Emit) error {
 	browser := s.providerBrowser()
 	if browser == nil {
-		return s.localReply(message, "Provider selection is available for A0 Lite and Pi. Use `/model` for this harness.", emit)
+		return s.localReply(message, "This harness does not list providers. Use `/model` instead.", emit)
 	}
 	if name != "" {
 		return s.modelCommand(ctx, message, name, emit)
@@ -852,6 +852,9 @@ func (s *Service) modelCatalog(ctx context.Context, query harness.CatalogQuery) 
 				catalog, err := browser.Catalog(ctx, harness.CatalogQuery{})
 				if err != nil {
 					return harness.ProviderCatalog{}, err
+				}
+				if catalog.Provider == "" && len(catalog.Models) > 0 {
+					return catalog, nil
 				}
 				id = catalog.Provider
 			}

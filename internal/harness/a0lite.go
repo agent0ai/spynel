@@ -171,15 +171,8 @@ func (a *A0Lite) Catalog(ctx context.Context, query CatalogQuery) (ProviderCatal
 	if name != "" {
 		args = append(args, name)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, a.cfg.Command, args...)
-	output := newTailBuffer(liteLimit + 1)
-	cmd.Dir, cmd.Stdout, cmd.WaitDelay = a.cfg.Cwd, output, 2*time.Second
-	if err := startProvider(cmd, a.cfg.processOwner); err != nil {
-		return ProviderCatalog{}, err
-	}
-	if err := cmd.Wait(); err != nil {
+	data, err := catalogOutput(ctx, a.cfg, args...)
+	if err != nil {
 		return ProviderCatalog{}, errors.New("cannot load A0 Lite catalog; check provider setup and Pipe catalog support")
 	}
 	var result struct {
@@ -187,8 +180,7 @@ func (a *A0Lite) Catalog(ctx context.Context, query CatalogQuery) (ProviderCatal
 		Providers       map[string]string
 		Models          []string
 	}
-	data := output.String()
-	if len(data) > liteLimit || json.Unmarshal([]byte(data), &result) != nil || (name == "" && result.Providers == nil) || (name != "" && result.Models == nil) {
+	if json.Unmarshal([]byte(data), &result) != nil || (name == "" && result.Providers == nil) || (name != "" && result.Models == nil) {
 		return ProviderCatalog{}, errors.New("invalid A0 Lite catalog")
 	}
 	catalog := ProviderCatalog{Provider: result.Provider, Providers: result.Providers}

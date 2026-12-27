@@ -449,6 +449,10 @@ func runPiFixture(mode string) int {
 }
 
 func runACPFixture(mode string) int {
+	if len(os.Args) == 2 && os.Args[1] == "models" {
+		fmt.Println("other/model\ntest/org/model\ninvalid\n/empty\nempty/\nnot a/model")
+		return 0
+	}
 	type message struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id"`
